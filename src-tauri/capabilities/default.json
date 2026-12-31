@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for ClipCast windows",
+  "windows": ["main", "popup"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "opener:default",
+    "autostart:default"
+  ]
+}

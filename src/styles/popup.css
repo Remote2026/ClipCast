@@ -1,0 +1,265 @@
+html.popup-mode,
+html.popup-mode body,
+html.popup-mode #root,
+.popup-page {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden !important;
+}
+
+.popup-page {
+  background: transparent;
+}
+
+.popup-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 8px 10px;
+  overflow: hidden;
+  background: #ffffff;
+  border: 1px solid rgba(21, 32, 30, 0.14);
+  border-radius: 9px;
+  box-shadow: 0 7px 22px rgba(21, 32, 30, 0.12);
+}
+
+.popup-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  height: 16px;
+  margin-bottom: 4px;
+}
+
+.popup-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 16px;
+}
+
+.popup-brand svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.popup-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  color: var(--warm);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.popup-timer--paused {
+  color: var(--muted);
+}
+
+.popup-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.popup-close {
+  display: grid;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  place-items: center;
+  color: var(--muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+}
+
+.popup-close:hover {
+  color: var(--ink);
+  background: var(--surface-soft);
+}
+
+.popup-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.popup-preview {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  color: var(--accent-dark);
+  background: var(--surface-mint);
+  border-radius: 6px;
+}
+
+.popup-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.popup-preview svg {
+  width: 20px;
+  height: 20px;
+}
+
+.popup-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.popup-copy strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.popup-copy p {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popup-note {
+  flex: 0 0 auto;
+  min-height: 12px;
+  margin: 0 0 4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popup-note--error {
+  color: var(--danger);
+}
+
+.popup-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 7px;
+  flex: 0 0 auto;
+}
+
+.popup-actions .button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.popup-actions .spinner {
+  width: 13px;
+  height: 13px;
+}
+
+.popup-recovery {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.popup-recovery-label {
+  overflow: hidden;
+  color: var(--accent-dark);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popup-url {
+  display: block;
+  padding: 4px 6px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--surface-soft);
+  border-radius: 5px;
+}
+
+.popup-empty {
+  display: grid;
+  flex: 1 1 auto;
+  min-height: 0;
+  place-items: center;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+@media (max-height: 125px) {
+  .popup-card {
+    padding: 6px 8px;
+    border-radius: 8px;
+  }
+  .popup-top {
+    height: 14px;
+    margin-bottom: 2px;
+  }
+  .popup-brand {
+    font-size: 11px;
+  }
+  .popup-brand svg {
+    width: 14px;
+    height: 14px;
+  }
+  .popup-preview {
+    width: 32px;
+    height: 32px;
+  }
+  .popup-preview svg {
+    width: 17px;
+    height: 17px;
+  }
+  .popup-copy strong {
+    font-size: 12px;
+  }
+  .popup-actions .button {
+    min-height: 28px;
+    font-size: 12px;
+  }
+}
