@@ -125,16 +125,23 @@ fn migrate_legacy_state(app: &tauri::AppHandle) {
     }
 }
 
-pub fn save_state(app: &tauri::AppHandle, state: &StoredState) -> Result<(), String> {
+/// Borrowed view of the persisted state so callers can serialize directly
+/// under lock instead of cloning the whole share list.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredStateRef<'a> {
+    pub config: &'a AppConfig,
+    pub shares: &'a [ShareRecord],
+}
+
+pub fn write_state_bytes(app: &tauri::AppHandle, data: &[u8]) -> Result<(), String> {
     let dir = app_data_dir(app)?;
     fs::create_dir_all(&dir).map_err(|error| format!("无法创建数据目录：{error}"))?;
     let target = dir.join("state.json");
     let temp = dir.join("state.json.tmp");
-    let data =
-        serde_json::to_vec_pretty(state).map_err(|error| format!("无法序列化配置：{error}"))?;
     {
         let mut file = fs::File::create(&temp).map_err(|error| format!("无法写入配置：{error}"))?;
-        file.write_all(&data)
+        file.write_all(data)
             .map_err(|error| format!("无法写入配置：{error}"))?;
         file.sync_all()
             .map_err(|error| format!("无法写入配置：{error}"))?;
@@ -143,6 +150,12 @@ pub fn save_state(app: &tauri::AppHandle, state: &StoredState) -> Result<(), Str
     // (MoveFileExW with MOVEFILE_REPLACE_EXISTING on Windows).
     fs::rename(&temp, &target).map_err(|error| format!("无法保存配置：{error}"))?;
     Ok(())
+}
+
+pub fn save_state(app: &tauri::AppHandle, state: &StoredState) -> Result<(), String> {
+    let data =
+        serde_json::to_vec_pretty(state).map_err(|error| format!("无法序列化配置：{error}"))?;
+    write_state_bytes(app, &data)
 }
 
 /// Removes expired shares and returns them so callers can clean up related blobs.
@@ -166,12 +179,14 @@ pub fn avatar_file(app: &tauri::AppHandle) -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
-pub fn avatar_data_url(app: &tauri::AppHandle) -> Option<String> {
+pub fn avatar_bytes(app: &tauri::AppHandle) -> Option<Vec<u8>> {
     let path = avatar_file(app)?;
     let bytes = fs::read(path).ok()?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        return None;
-    }
+    (bytes.len() <= 2 * 1024 * 1024).then_some(bytes)
+}
+
+pub fn avatar_data_url(app: &tauri::AppHandle) -> Option<String> {
+    let bytes = avatar_bytes(app)?;
     use base64::Engine;
     Some(format!(
         "data:image/png;base64,{}",

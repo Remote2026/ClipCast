@@ -303,11 +303,6 @@ async function handleRevoke(link: ShareSummary) {
   }
 }
 
-function toggleListening() {
-  if (!config.value) return;
-  patchConfig({ paused: !config.value.paused });
-}
-
 onMounted(async () => {
   await loadSnapshot();
   if (!isTauriRuntime()) return;
@@ -365,14 +360,6 @@ onBeforeUnmount(() => {
             {{ item.label }}
           </option>
         </select>
-        <button class="button button--secondary" type="button" @click="section = 'links'">
-          <Link2 :size="17" aria-hidden="true" />
-          {{ tr("action.links") }}
-        </button>
-        <button class="button button--ghost" type="button" @click="toggleListening">
-          <component :is="isRunning ? Pause : Play" :size="17" aria-hidden="true" />
-          {{ isRunning ? tr("action.pause") : tr("action.resume") }}
-        </button>
         <span class="header-divider" />
         <span class="header-switch">
           <Toggle

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use clipboard::ClipboardService;
 use models::{
     AppConfig, Attachment, NetworkInterface, PendingShare, RuntimeStatus, SaveConfigInput,
-    ShareRecord, ShareSummary, StoredState,
+    ShareRecord, ShareSummary,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -69,33 +69,22 @@ impl AppState {
         app: &AppHandle,
         event_tx: mpsc::UnboundedSender<clipboard::ClipboardEvent>,
     ) -> Arc<Self> {
-        let loaded = storage::load_state(app);
+        let mut loaded = storage::load_state(app);
         storage::cleanup_pending_dir(app);
-        let mut shares = loaded.shares;
-        let removed = storage::prune_expired(&mut shares, chrono::Utc::now().timestamp());
+        let removed = storage::prune_expired(&mut loaded.shares, chrono::Utc::now().timestamp());
         if !removed.is_empty() {
             storage::remove_share_blobs(app, &removed);
-            let _ = storage::save_state(
-                app,
-                &StoredState {
-                    config: loaded.config.clone(),
-                    shares: shares.clone(),
-                },
-            );
+            let _ = storage::save_state(app, &loaded);
         }
         Arc::new(Self {
             config: Mutex::new(loaded.config),
-            shares: Mutex::new(shares),
+            shares: Mutex::new(loaded.shares),
             clipboard: ClipboardService::new(event_tx, storage::pending_dir(app).ok()),
             server: ServerRuntime::new(),
             pending_expiry: Mutex::new(None),
             status_error: Mutex::new(None),
         })
     }
-}
-
-fn snapshot_state(config: AppConfig, shares: Vec<ShareRecord>) -> StoredState {
-    StoredState { config, shares }
 }
 
 fn recommended_ip() -> String {
@@ -184,13 +173,13 @@ async fn get_app_snapshot(
 ) -> Result<serde_json::Value, String> {
     let config = state.config.lock().await.clone();
     let now = chrono::Utc::now().timestamp();
-    {
+    let removed = {
         let mut shares = state.shares.lock().await;
-        let removed = storage::prune_expired(&mut shares, now);
-        if !removed.is_empty() {
-            storage::remove_share_blobs(&app, &removed);
-            let _ = storage::save_state(&app, &snapshot_state(config.clone(), shares.clone()));
-        }
+        storage::prune_expired(&mut shares, now)
+    };
+    if !removed.is_empty() {
+        storage::remove_share_blobs(&app, &removed);
+        state.persist(&app).await?;
     }
     let status = runtime_status(&state, &config).await;
     let share_summaries = {
@@ -279,7 +268,7 @@ async fn save_config(app: AppHandle, input: SaveConfigInput) -> Result<serde_jso
             "La duración debe estar entre 1 y 365 días",
         ));
     }
-    if !["mint", "midnight", "sunset", "graphite"].contains(&input.topbar_style.as_str()) {
+    if !storage::TOPBAR_STYLES.contains(&input.topbar_style.as_str()) {
         return Err(tr4(
             language,
             "Unsupported topbar style",
@@ -288,11 +277,7 @@ async fn save_config(app: AppHandle, input: SaveConfigInput) -> Result<serde_jso
             "Estilo de barra no compatible",
         ));
     }
-    if ![
-        "en", "zh-CN", "zh-TW", "ja", "ko", "es", "fr", "de", "pt", "ru", "id", "ar",
-    ]
-    .contains(&language)
-    {
+    if !storage::SUPPORTED_LANGUAGES.contains(&language) {
         return Err("Unsupported language".to_string());
     }
     if input.nickname.chars().count() > 48 || input.signature.chars().count() > 120 {
@@ -366,10 +351,7 @@ async fn save_config(app: AppHandle, input: SaveConfigInput) -> Result<serde_jso
         state.server.sessions.lock().await.clear();
         *state.server.auth_throttle.lock().await = security::AuthThrottle::new();
     }
-    {
-        let shares = state.shares.lock().await.clone();
-        storage::save_state(&app, &snapshot_state(next.clone(), shares))?;
-    }
+    state.persist(&app).await?;
     logging::info(
         "config",
         format!(
@@ -448,6 +430,28 @@ impl SaveConfigInput {
     }
 }
 
+/// Persists new avatar bytes and keeps config.avatar_path pointing at them.
+async fn store_avatar(
+    state: &State<'_, Arc<AppState>>,
+    app: &AppHandle,
+    bytes: &[u8],
+) -> Result<String, String> {
+    storage::save_avatar_bytes(app, bytes)?;
+    let avatar_path = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法定位数据目录：{error}"))?
+        .join("avatar.png")
+        .to_string_lossy()
+        .to_string();
+    {
+        let mut config = state.config.lock().await;
+        config.avatar_path = Some(avatar_path.clone());
+    }
+    state.persist(app).await?;
+    Ok(avatar_path)
+}
+
 #[tauri::command]
 async fn choose_avatar(
     state: State<'_, Arc<AppState>>,
@@ -470,22 +474,7 @@ async fn choose_avatar(
         return Err("头像文件过大".to_string());
     }
     let bytes = std::fs::read(&path).map_err(|error| format!("无法读取图片：{error}"))?;
-    storage::save_avatar_bytes(&app, &bytes)?;
-    let mut config = state.config.lock().await.clone();
-    config.avatar_path = Some(
-        app.path()
-            .app_data_dir()
-            .map_err(|error| format!("无法定位数据目录：{error}"))?
-            .join("avatar.png")
-            .to_string_lossy()
-            .to_string(),
-    );
-    {
-        let mut stored = state.config.lock().await;
-        *stored = config.clone();
-    }
-    let shares = state.shares.lock().await.clone();
-    storage::save_state(&app, &snapshot_state(config, shares))?;
+    store_avatar(&state, &app, &bytes).await?;
     Ok(storage::avatar_data_url(&app))
 }
 
@@ -512,22 +501,7 @@ async fn save_avatar_data(
     if bytes.len() > 8 * 1024 * 1024 {
         return Err("头像文件过大".to_string());
     }
-    storage::save_avatar_bytes(&app, &bytes)?;
-    let mut config = state.config.lock().await.clone();
-    config.avatar_path = Some(
-        app.path()
-            .app_data_dir()
-            .map_err(|error| format!("无法定位数据目录：{error}"))?
-            .join("avatar.png")
-            .to_string_lossy()
-            .to_string(),
-    );
-    {
-        let mut stored = state.config.lock().await;
-        *stored = config.clone();
-    }
-    let shares = state.shares.lock().await.clone();
-    storage::save_state(&app, &snapshot_state(config, shares))?;
+    store_avatar(&state, &app, &bytes).await?;
     Ok(storage::avatar_data_url(&app).unwrap_or_default())
 }
 
@@ -584,6 +558,22 @@ async fn discard_pending(state: State<'_, Arc<AppState>>) -> Result<(), String> 
 impl AppState {
     fn app_handle(&self) -> AppHandle {
         APP_HANDLE.get().expect("app handle initialized").clone()
+    }
+
+    /// Serializes and writes the persisted state directly under lock, avoiding
+    /// a full clone of the share list. Lock order (shares → config) matches
+    /// server::cleanup_expired to prevent deadlock.
+    pub(crate) async fn persist(&self, app: &AppHandle) -> Result<(), String> {
+        let data = {
+            let shares = self.shares.lock().await;
+            let config = self.config.lock().await;
+            serde_json::to_vec_pretty(&storage::StoredStateRef {
+                config: &config,
+                shares: &shares,
+            })
+            .map_err(|error| format!("无法序列化配置：{error}"))?
+        };
+        storage::write_state_bytes(app, &data)
     }
 }
 
@@ -665,14 +655,13 @@ async fn create_share(
         sender_avatar: None,
         topbar_style: config.topbar_style.clone(),
     };
-    let (shares, expired) = {
+    let expired = {
         let mut shares = state.shares.lock().await;
         shares.insert(0, share.clone());
-        let expired = storage::prune_expired(&mut shares, now);
-        (shares.clone(), expired)
+        storage::prune_expired(&mut shares, now)
     };
     storage::remove_share_blobs(app, &expired);
-    storage::save_state(app, &snapshot_state(config, shares))?;
+    state.persist(app).await?;
     Ok(share)
 }
 
@@ -722,10 +711,8 @@ async fn revoke_share(
     if removed_shares.is_empty() {
         return Err("链接不存在".to_string());
     }
-    let config = state.config.lock().await.clone();
-    let shares = state.shares.lock().await.clone();
     storage::remove_share_blobs(&app, &removed_shares);
-    storage::save_state(&app, &snapshot_state(config, shares))?;
+    state.persist(&app).await?;
     let _ = app.emit("clipcast://links-changed", ());
     Ok(())
 }
@@ -974,8 +961,7 @@ fn setup_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
                         let mut stored = state.config.lock().await;
                         *stored = config.clone();
                     }
-                    let shares = state.shares.lock().await.clone();
-                    let _ = storage::save_state(&handle, &snapshot_state(config.clone(), shares));
+                    let _ = state.persist(&handle).await;
                     if config.paused {
                         state.clipboard.set_paused(true);
                         state.server.stop().await;

@@ -28,7 +28,9 @@ use crate::path_safety::{
 use crate::security::{
     constant_time_eq, hash_password, random_token, safe_header_value, sha256_hex, AuthThrottle,
 };
-use crate::storage::{avatar_data_url, decode_data_url, image_mime, prune_expired, save_state};
+use crate::storage::{
+    avatar_bytes, avatar_data_url, decode_data_url, image_mime, prune_expired,
+};
 use crate::zip_stream::{build_stream, collect_items};
 use crate::AppState;
 
@@ -51,12 +53,6 @@ pub struct SessionRecord {
     pub expires_at: i64,
 }
 
-#[cfg(not(target_os = "windows"))]
-mod tcp_shutdown {
-    pub type Handle = tokio::sync::oneshot::Sender<()>;
-}
-
-#[cfg(target_os = "windows")]
 mod tcp_shutdown {
     pub type Handle = tokio::sync::oneshot::Sender<()>;
 }
@@ -563,11 +559,7 @@ async fn stream_file_response(
             response.headers_mut().insert(CONTENT_RANGE, value);
         }
     }
-    let disposition = if inline {
-        inline_content_disposition(filename)
-    } else {
-        content_disposition(filename)
-    };
+    let disposition = content_disposition(filename, inline);
     if let Ok(value) = HeaderValue::from_str(&disposition) {
         response.headers_mut().insert(CONTENT_DISPOSITION, value);
     }
@@ -668,7 +660,7 @@ async fn download_zip(
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/zip"));
-    if let Ok(value) = HeaderValue::from_str(&content_disposition(&filename)) {
+    if let Ok(value) = HeaderValue::from_str(&content_disposition(&filename, false)) {
         response.headers_mut().insert(CONTENT_DISPOSITION, value);
     }
     response
@@ -829,15 +821,13 @@ async fn share_avatar(
         Ok(share) => share,
         Err(response) => return response,
     };
-    if let Some(url) = share
+    if let Some(avatar) = share
         .sender_avatar
         .and_then(|value| decode_data_url(&value).ok())
     {
-        return bytes_response(url, "image/png", "avatar.png", false);
+        return bytes_response(avatar, "image/png", "avatar.png", false);
     }
-    if let Some(bytes) =
-        avatar_data_url(&state.app_handle).and_then(|value| decode_data_url(&value).ok())
-    {
+    if let Some(bytes) = avatar_bytes(&state.app_handle) {
         return bytes_response(bytes, "image/png", "avatar.png", false);
     }
     let fallback = include_bytes!("../../public/default-avatar.png").to_vec();
@@ -851,31 +841,19 @@ fn bytes_response(bytes: Vec<u8>, mime: &str, filename: &str, attachment: bool) 
         HeaderValue::from_str(mime).unwrap_or(HeaderValue::from_static("application/octet-stream")),
     );
     if attachment {
-        if let Ok(value) = HeaderValue::from_str(&content_disposition(filename)) {
+        if let Ok(value) = HeaderValue::from_str(&content_disposition(filename, false)) {
             response.headers_mut().insert(CONTENT_DISPOSITION, value);
         }
     }
     response
 }
 
-fn content_disposition(filename: &str) -> String {
+fn content_disposition(filename: &str, inline: bool) -> String {
+    let kind = if inline { "inline" } else { "attachment" };
     let safe = safe_header_value(filename);
     let encoded =
         percent_encoding::utf8_percent_encode(filename, percent_encoding::NON_ALPHANUMERIC);
-    format!(
-        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-        safe, encoded
-    )
-}
-
-fn inline_content_disposition(filename: &str) -> String {
-    let safe = safe_header_value(filename);
-    let encoded =
-        percent_encoding::utf8_percent_encode(filename, percent_encoding::NON_ALPHANUMERIC);
-    format!(
-        "inline; filename=\"{}\"; filename*=UTF-8''{}",
-        safe, encoded
-    )
+    format!("{kind}; filename=\"{safe}\"; filename*=UTF-8''{encoded}")
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
@@ -889,20 +867,14 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 }
 
 async fn cleanup_expired(state: &Arc<AppState>, app_handle: &tauri::AppHandle) {
-    let mut shares = state.shares.lock().await;
-    let removed = prune_expired(&mut shares, chrono::Utc::now().timestamp());
+    let removed = {
+        let mut shares = state.shares.lock().await;
+        prune_expired(&mut shares, chrono::Utc::now().timestamp())
+    };
     if !removed.is_empty() {
         logging::info("shares", format!("expired_cleanup count={}", removed.len()));
-        let snapshot = {
-            let config = state.config.lock().await.clone();
-            crate::models::StoredState {
-                config,
-                shares: shares.clone(),
-            }
-        };
-        drop(shares);
         crate::storage::remove_share_blobs(app_handle, &removed);
-        let _ = save_state(app_handle, &snapshot);
+        let _ = state.persist(app_handle).await;
     }
 }
 

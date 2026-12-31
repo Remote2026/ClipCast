@@ -480,7 +480,7 @@ impl ClipcastClipboardHandler {
     }
 
     fn handle_text(&mut self, snapshot: Snapshot, now: Instant) {
-        let Some(text) = snapshot.text.clone() else {
+        let Some(text) = snapshot.text else {
             return;
         };
         if text.len() > MAX_TEXT_BYTES {
@@ -582,14 +582,21 @@ impl ClipboardHandler for ClipcastClipboardHandler {
             );
             return;
         }
+        // Store a stripped snapshot for dedup (only kind + fingerprint are read
+        // back); payload text/files move into the handlers to avoid clones.
+        self.last_snapshot = Some(Snapshot {
+            kind: snapshot.kind,
+            fingerprint: snapshot.fingerprint,
+            text: None,
+            files: Vec::new(),
+        });
+        self.last_snapshot_at = Some(now);
         match snapshot.kind {
-            ClipboardKind::Files => self.handle_files(snapshot.clone()),
+            ClipboardKind::Files => self.handle_files(snapshot),
             ClipboardKind::Image => self.handle_image(),
-            ClipboardKind::Text => self.handle_text(snapshot.clone(), now),
+            ClipboardKind::Text => self.handle_text(snapshot, now),
             ClipboardKind::Ignored => {}
         }
-        self.last_snapshot = Some(snapshot);
-        self.last_snapshot_at = Some(now);
     }
 }
 
