@@ -192,6 +192,50 @@ function patchConfig(patch: Partial<AppConfig>) {
   error.value = null;
 }
 
+// 监听开关是即时生效语义（停端口/停剪贴板），切换时就地保存，
+// 避免"开关已关但后端仍在监听"的未保存陷阱。
+async function toggleListener(value: boolean) {
+  patchConfig({ paused: !value });
+  await handleSave();
+}
+
+// 全部配置自动保存：停止修改 800ms 后落盘；失焦、最小化/隐藏、
+// 关闭窗口时立即补存，保证退出前生效。没有保存按钮。
+const AUTO_SAVE_DELAY = 800;
+let autoSaveTimer: number | null = null;
+
+function canAutoSave(): boolean {
+  // 密码校验未通过时跳过自动保存，避免输入过程中反复报错；
+  // 输入完成后下次触发会正常落盘。
+  if (!config.value?.passwordEnabled) return true;
+  if (snapshot.value?.config.passwordSet) return true;
+  if (!password.value) return false;
+  return password.value === passwordConfirm.value;
+}
+
+function scheduleAutoSave() {
+  if (!dirty.value) return;
+  if (autoSaveTimer) window.clearTimeout(autoSaveTimer);
+  autoSaveTimer = window.setTimeout(() => {
+    autoSaveTimer = null;
+    if (dirty.value && canAutoSave()) void handleSave();
+  }, AUTO_SAVE_DELAY);
+}
+
+function flushAutoSave() {
+  if (autoSaveTimer) {
+    window.clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+  if (dirty.value && canAutoSave()) void handleSave();
+}
+
+function onVisibilityChange() {
+  if (document.hidden) flushAutoSave();
+}
+
+watch([config, password, passwordConfirm], scheduleAutoSave, { deep: true });
+
 function onLanguageChange(event: Event) {
   const value = normalizeLanguage((event.target as HTMLSelectElement).value);
   patchConfig({ language: value });
@@ -305,6 +349,9 @@ async function handleRevoke(link: ShareSummary) {
 
 onMounted(async () => {
   await loadSnapshot();
+  window.addEventListener("blur", flushAutoSave);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("beforeunload", flushAutoSave);
   if (!isTauriRuntime()) return;
   unlistenState = await listen("clipcast://state-changed", () => {
     refreshFromEvents();
@@ -318,6 +365,10 @@ onBeforeUnmount(() => {
   unlistenState?.();
   unlistenLinks?.();
   if (savedTimer) window.clearTimeout(savedTimer);
+  if (autoSaveTimer) window.clearTimeout(autoSaveTimer);
+  window.removeEventListener("blur", flushAutoSave);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+  window.removeEventListener("beforeunload", flushAutoSave);
 });
 </script>
 
@@ -718,7 +769,7 @@ onBeforeUnmount(() => {
                 <Toggle
                   :model-value="!config.paused"
                   :label="tr('general.listener')"
-                  @update:model-value="patchConfig({ paused: !$event })"
+                  @update:model-value="toggleListener"
                 />
               </SettingRow>
               <SettingRow
@@ -788,18 +839,15 @@ onBeforeUnmount(() => {
     <div class="save-dock">
       <span style="color: var(--muted); font-size: 12px">
         {{
-          dirty
-            ? tr("footer.unsaved")
-            : saved
-              ? tr("footer.saved")
-              : tr("footer.synced")
+          saving
+            ? tr("action.saving")
+            : dirty
+              ? tr("footer.unsaved")
+              : saved
+                ? tr("footer.saved")
+                : tr("footer.synced")
         }}
       </span>
-      <button type="button" class="button button--primary" :disabled="saving" @click="handleSave">
-        <span v-if="saving" class="spinner" />
-        <Check v-else :size="17" aria-hidden="true" />
-        {{ saving ? tr("action.saving") : tr("action.save") }}
-      </button>
     </div>
   </div>
 </template>

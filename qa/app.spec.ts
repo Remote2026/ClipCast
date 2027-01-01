@@ -47,8 +47,8 @@ test.describe("ClipCast visual and interaction acceptance", () => {
       page.getByRole("complementary", { name: "Live preview" }).getByText("Every idea arrives faster."),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Save settings" }).click();
-    await expect(page.getByText("Changes saved")).toBeVisible();
+    // Save button removed: changes auto-save after a short debounce.
+    await expect(page.getByText("Changes saved")).toBeVisible({ timeout: 5000 });
     await page.getByRole("button", { name: "Links", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Links", exact: true })).toBeVisible();
     await expect(page.getByText("shared-notes.md")).toBeVisible();

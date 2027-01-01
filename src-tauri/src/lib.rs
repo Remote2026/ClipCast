@@ -306,18 +306,24 @@ async fn save_config(app: AppHandle, input: SaveConfigInput) -> Result<serde_jso
     if input.autostart != previous.autostart {
         use tauri_plugin_autostart::ManagerExt;
         if input.autostart {
-            app.autolaunch().enable().map_err(|error| {
-                format!(
-                    "{}: {error}",
-                    tr4(
-                        language,
-                        "Could not enable start with system",
-                        "无法开启开机自启",
-                        "自動起動を有効にできません",
-                        "No se pudo activar el inicio con el sistema",
+            if cfg!(debug_assertions) {
+                // A dev build must not overwrite the Run entry with its own
+                // debug exe; the release app re-registers on next launch.
+                logging::info("config", "autostart_registration_skipped reason=dev_build");
+            } else {
+                app.autolaunch().enable().map_err(|error| {
+                    format!(
+                        "{}: {error}",
+                        tr4(
+                            language,
+                            "Could not enable start with system",
+                            "无法开启开机自启",
+                            "自動起動を有効にできません",
+                            "No se pudo activar el inicio con el sistema",
+                        )
                     )
-                )
-            })?;
+                })?;
+            }
         } else {
             app.autolaunch().disable().map_err(|error| {
                 format!(
@@ -347,6 +353,13 @@ async fn save_config(app: AppHandle, input: SaveConfigInput) -> Result<serde_jso
         *config = next.clone();
     }
     state.clipboard.set_paused(next.paused);
+    if !next.paused {
+        // The watcher may have never been started (e.g. the app launched
+        // while paused); start() is idempotent.
+        if let Err(error) = state.clipboard.start() {
+            logging::error("clipboard", &error);
+        }
+    }
     if password_changed {
         state.server.sessions.lock().await.clear();
         *state.server.auth_throttle.lock().await = security::AuthThrottle::new();
@@ -359,7 +372,8 @@ async fn save_config(app: AppHandle, input: SaveConfigInput) -> Result<serde_jso
             next.port, next.bind_ip, next.paused, next.autostart, next.language
         ),
     );
-    let _ = set_tray_menu(&app, &next.language);
+    let _ = set_tray_menu(&app, &next.language, next.paused);
+    apply_pause_icon(&app, next.paused);
     let _ = app.emit("clipcast://state-changed", ());
     let _ = app.emit("clipcast://pending-changed", ());
     if needs_restart && !next.paused {
@@ -899,42 +913,153 @@ fn create_main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
             .center()
             .resizable(true),
     );
-    builder
+    let window = builder
         .build()
-        .map_err(|error| format!("main window create failed: {error}"))
+        .map_err(|error| format!("main window create failed: {error}"))?;
+    let (language, paused) = tauri::async_runtime::block_on(async {
+        let state = app.state::<Arc<AppState>>();
+        let config = state.config.lock().await;
+        (config.language.clone(), config.paused)
+    });
+    install_taskbar_quit_menu(&window, &language);
+    let _ = window.set_icon(app_icon_with_pause_state(paused));
+    Ok(window)
 }
 
-fn tray_menu_labels(language: &str) -> (&'static str, &'static str, &'static str) {
+/// Windows: add a "Quit" entry to the main window's system menu, which is
+/// shown by right-clicking the app's taskbar button (and by Alt+Space).
+/// Tauri exposes no API for this, so the menu is extended via Win32 and the
+/// window is subclassed to handle the custom WM_SYSCOMMAND id.
+#[cfg(windows)]
+mod system_menu_quit {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, GetSystemMenu, MF_SEPARATOR, MF_STRING, WM_SYSCOMMAND,
+    };
+
+    /// Custom WM_SYSCOMMAND id; low nibble is zero so `& 0xFFF0` keeps it.
+    const ID_TASKBAR_QUIT: usize = 0x1090;
+    const SUBCLASS_ID: usize = 0x4343;
+
+    pub fn install(hwnd_value: isize, label: &str) {
+        let hwnd = HWND(hwnd_value as *mut core::ffi::c_void);
+        let label_wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let menu = GetSystemMenu(hwnd, false);
+            if menu.is_invalid() {
+                return;
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_TASKBAR_QUIT,
+                PCWSTR::from_raw(label_wide.as_ptr()),
+            );
+            let _ = SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0);
+        }
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _subclass_id: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        if message == WM_SYSCOMMAND && wparam.0 & 0xFFF0 == ID_TASKBAR_QUIT {
+            if let Some(app) = crate::APP_HANDLE.get() {
+                crate::logging::info("main", "quit_from_taskbar_system_menu");
+                app.exit(0);
+            }
+            return LRESULT(0);
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
+fn install_taskbar_quit_menu(window: &tauri::WebviewWindow, language: &str) {
+    #[cfg(windows)]
+    {
+        let label = tray_menu_labels(language, false).2;
+        match window.hwnd() {
+            Ok(hwnd) => system_menu_quit::install(hwnd.0 as isize, &label),
+            Err(error) => logging::warn("main", format!("hwnd_not_found error={error}")),
+        }
+    }
+}
+
+/// Tray menu labels; the pause item shows the action to perform next
+/// ("暂停" while listening, "恢复" while paused).
+const APP_ICON_PNG: &[u8] = include_bytes!("../icons/32x32.png");
+
+/// App icon overlay: while paused, the icon is rendered in grayscale
+/// (tray + taskbar) so the paused state is visible at a glance; when not
+/// paused the original colored icon is returned untouched.
+fn app_icon_with_pause_state(paused: bool) -> tauri::image::Image<'static> {
+    let image = image::load_from_memory(APP_ICON_PNG)
+        .expect("bundled app icon must decode")
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    let mut rgba = image.into_raw();
+    if paused {
+        for pixel in rgba.chunks_exact_mut(4) {
+            let luma = ((pixel[0] as u32 * 299 + pixel[1] as u32 * 587 + pixel[2] as u32 * 114)
+                / 1000) as u8;
+            pixel[0] = luma;
+            pixel[1] = luma;
+            pixel[2] = luma;
+        }
+    }
+    tauri::image::Image::new_owned(rgba, width, height)
+}
+
+/// Sync the pause indicator to both the tray icon and the main window icon
+/// (taskbar/title bar).
+fn apply_pause_icon(app: &AppHandle, paused: bool) {
+    let icon = app_icon_with_pause_state(paused);
+    if let Some(tray) = app.tray_by_id("clipcast-tray") {
+        let _ = tray.set_icon(Some(icon.clone()));
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_icon(icon);
+    }
+}
+
+fn tray_menu_labels(language: &str, paused: bool) -> (&'static str, &'static str, &'static str) {
     match normalize_language(language) {
-        "zh-CN" => ("打开 ClipCast", "暂停 / 恢复监听", "退出"),
-        "zh-TW" => ("開啟 ClipCast", "暫停 / 恢復監聽", "結束"),
-        "ja" => ("ClipCast を開く", "待機を一時停止 / 再開", "終了"),
-        "ko" => ("ClipCast 열기", "수신 일시정지 / 재개", "종료"),
-        "es" => ("Abrir ClipCast", "Pausar / reanudar escucha", "Salir"),
+        "zh-CN" => ("打开 ClipCast", if paused { "恢复" } else { "暂停" }, "退出"),
+        "zh-TW" => ("開啟 ClipCast", if paused { "恢復" } else { "暫停" }, "結束"),
+        "ja" => ("ClipCast を開く", if paused { "再開" } else { "一時停止" }, "終了"),
+        "ko" => ("ClipCast 열기", if paused { "재개" } else { "일시정지" }, "종료"),
+        "es" => ("Abrir ClipCast", if paused { "Reanudar" } else { "Pausar" }, "Salir"),
         "fr" => (
             "Ouvrir ClipCast",
-            "Suspendre / reprendre l’écoute",
+            if paused { "Reprendre" } else { "Suspendre" },
             "Quitter",
         ),
         "de" => (
             "ClipCast öffnen",
-            "Empfang pausieren / fortsetzen",
+            if paused { "Fortsetzen" } else { "Pausieren" },
             "Beenden",
         ),
-        "pt" => ("Abrir ClipCast", "Pausar / retomar escuta", "Sair"),
+        "pt" => ("Abrir ClipCast", if paused { "Retomar" } else { "Pausar" }, "Sair"),
         "ru" => (
             "Открыть ClipCast",
-            "Приостановить / возобновить приём",
+            if paused { "Продолжить" } else { "Пауза" },
             "Выход",
         ),
-        "id" => ("Buka ClipCast", "Jeda / lanjutkan pendengaran", "Keluar"),
-        "ar" => ("فتح ClipCast", "إيقاف / استئناف الاستقبال", "خروج"),
-        _ => ("Open ClipCast", "Pause / Resume listening", "Quit"),
+        "id" => ("Buka ClipCast", if paused { "Lanjutkan" } else { "Jeda" }, "Keluar"),
+        "ar" => ("فتح ClipCast", if paused { "استئناف" } else { "إيقاف" }, "خروج"),
+        _ => ("Open ClipCast", if paused { "Resume" } else { "Pause" }, "Quit"),
     }
 }
 
-fn set_tray_menu(app: &AppHandle, language: &str) -> tauri::Result<()> {
-    let (open_label, pause_label, quit_label) = tray_menu_labels(language);
+fn set_tray_menu(app: &AppHandle, language: &str, paused: bool) -> tauri::Result<()> {
+    let (open_label, pause_label, quit_label) = tray_menu_labels(language, paused);
     let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", pause_label, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
@@ -945,8 +1070,8 @@ fn set_tray_menu(app: &AppHandle, language: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-fn setup_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
-    set_tray_menu(app.handle(), language)?;
+fn setup_tray(app: &tauri::App, language: &str, paused: bool) -> tauri::Result<()> {
+    set_tray_menu(app.handle(), language, paused)?;
     if let Some(tray) = app.tray_by_id("clipcast-tray") {
         let handle = app.handle().clone();
         tray.on_menu_event(move |app, event| match event.id.as_ref() {
@@ -967,12 +1092,21 @@ fn setup_tray(app: &tauri::App, language: &str) -> tauri::Result<()> {
                         state.server.stop().await;
                     } else {
                         state.clipboard.set_paused(false);
+                        // The watcher may have never been started (e.g. the
+                        // app launched while paused); start() is idempotent.
+                        if let Err(error) = state.clipboard.start() {
+                            logging::error("clipboard", &error);
+                        }
                         let _ = start_server_with_state(&state, handle.clone()).await;
                     }
                     logging::info(
                         "tray",
                         format!("listening_toggled paused={}", config.paused),
                     );
+                    // Rebuild the tray menu so the item label flips between
+                    // "Pause" and "Resume" to reflect the current state.
+                    let _ = set_tray_menu(&handle, &config.language, config.paused);
+                    apply_pause_icon(&handle, config.paused);
                     let _ = handle.emit("clipcast://state-changed", ());
                 });
             }
@@ -1049,11 +1183,30 @@ pub fn run() {
                     config.port, config.bind_ip, config.paused, config.autostart, config.language
                 ),
             );
-            setup_tray(app, &config.language)?;
+            setup_tray(app, &config.language, config.paused)?;
+            apply_pause_icon(app.handle(), config.paused);
+            // Hook the main window's taskbar system menu (Quit entry), and
+            // honor `--background` (autostart) by starting silently in the tray.
+            let start_in_background = std::env::args().any(|arg| arg == "--background");
+            if let Some(window) = app.get_webview_window("main") {
+                install_taskbar_quit_menu(&window, &config.language);
+                if start_in_background {
+                    let _ = window.hide();
+                    let _ = window.destroy();
+                    logging::info("main", "background_start webview_destroyed");
+                }
+            }
             if config.autostart {
-                use tauri_plugin_autostart::ManagerExt;
-                if let Err(error) = app.autolaunch().enable() {
-                    logging::warn("app", format!("autostart_enable_failed error={error}"));
+                if cfg!(debug_assertions) {
+                    logging::info(
+                        "app",
+                        "autostart_registration_skipped reason=dev_build_to_avoid_overwriting_release_entry",
+                    );
+                } else {
+                    use tauri_plugin_autostart::ManagerExt;
+                    if let Err(error) = app.autolaunch().enable() {
+                        logging::warn("app", format!("autostart_enable_failed error={error}"));
+                    }
                 }
             }
             state.clipboard.set_paused(config.paused);
