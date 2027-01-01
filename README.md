@@ -35,6 +35,27 @@ src-tauri\target\release\bundle\nsis\ClipCast_0.1.0_x64-setup.exe
 
 Built with Tauri 2, Vue 3, and Rust/Axum.
 
+## Build
+
+On the target OS:
+
+```bash
+npm ci && npm run build
+cd src-tauri && npx tauri build
+```
+
+Both installers can also be cross-compiled from Linux, which is what the
+`scripts/cross-compile` helpers do:
+
+```bash
+scripts/cross-compile/windows.sh   # x64 exe + NSIS installer (cargo-xwin, needs makensis)
+scripts/cross-compile/macos.sh     # universal .app zip (macOS SDK + ld64.lld + rcodesign)
+```
+
+The macOS bundle produced this way is ad-hoc signed and not notarized, so the
+first launch requires Gatekeeper approval. A signed/notarized `.dmg` must be
+built on macOS with an Apple Developer certificate.
+
 ## License
 
 Personal use only — you may compile and run it on your own devices, but commercial use and redistribution are not allowed. See [LICENSE](LICENSE).

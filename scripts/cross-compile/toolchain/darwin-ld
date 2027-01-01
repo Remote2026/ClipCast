@@ -1,0 +1,54 @@
+#!/bin/bash
+# Linker shim for cross-compiling darwin targets on Linux.
+#
+# rustc picks the driver style from the invocation it builds: it either treats
+# this program as a cc driver (passing -Wl,.../-dynamiclib) or as an ld64-style
+# linker (passing -platform_version/-dylib). Both are handled here, with clang
+# driving LLVM's Mach-O capable ld64.lld.
+#
+# Environment:
+#   DARWIN_SDK  macOS SDK path (default: ~/macsdk/MacOSX26.1.sdk)
+#   LD64_LLD    path to ld64.lld (default: /usr/bin/ld64.lld-19)
+set -euo pipefail
+
+SDK="${DARWIN_SDK:-$HOME/macsdk/MacOSX26.1.sdk}"
+LD64_LLD="${LD64_LLD:-/usr/bin/ld64.lld-19}"
+
+ld_style=0
+for a in "$@"; do
+  [ "$a" = "-platform_version" ] && ld_style=1
+done
+
+if [ "$ld_style" = 1 ]; then
+  args=()
+  for a in "$@"; do
+    case "$a" in
+      -mmacosx-version-min=*) ;;
+      *) args+=("$a") ;;
+    esac
+  done
+  exec "$LD64_LLD" "${args[@]}"
+fi
+
+ARCH="x86_64"
+VER="10.13"
+args=()
+i=1
+while [ $i -le $# ]; do
+  a="${!i}"
+  i=$((i + 1))
+  case "$a" in
+    -arch)
+      ARCH="${!i}"
+      i=$((i + 1))
+      ;;
+    -mmacosx-version-min=*)
+      VER="${a#-mmacosx-version-min=}"
+      ;;
+    *)
+      args+=("$a")
+      ;;
+  esac
+done
+
+exec clang --target="${ARCH}-apple-macos${VER}" -isysroot "$SDK" -fuse-ld=lld "${args[@]}"

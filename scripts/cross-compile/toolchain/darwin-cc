@@ -1,0 +1,30 @@
+#!/bin/bash
+# C/Objective-C compiler shim for cross-compiling darwin targets on Linux.
+#
+# cc-rs invokes this as "cc" for apple targets and passes Apple driver flags
+# (-arch, -mmacosx-version-min) that upstream clang rejects on a non-Darwin
+# host, so they are translated into a --target triple instead.
+#
+# Environment:
+#   DARWIN_SDK   macOS SDK path (default: ~/macsdk/MacOSX26.1.sdk)
+#   DARWIN_ARCH  x86_64 | aarch64 (default: x86_64)
+set -euo pipefail
+
+SDK="${DARWIN_SDK:-$HOME/macsdk/MacOSX26.1.sdk}"
+ARCH="${DARWIN_ARCH:-x86_64}"
+
+args=()
+skip_next=0
+for a in "$@"; do
+  if [ "$skip_next" = 1 ]; then
+    skip_next=0
+    continue
+  fi
+  case "$a" in
+    -arch) skip_next=1 ;;
+    -mmacosx-version-min=*) ;;
+    *) args+=("$a") ;;
+  esac
+done
+
+exec clang --target="${ARCH}-apple-darwin" -isysroot "$SDK" "${args[@]}"
