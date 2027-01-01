@@ -37,7 +37,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["all"],
+    "targets": "all",
     "icon": [
       "icons/16x16.png",
       "icons/24x24.png",
