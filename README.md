@@ -35,6 +35,10 @@ src-tauri\target\release\bundle\nsis\ClipCast_0.1.0_x64-setup.exe
 
 Built with Tauri 2, Vue 3, and Rust/Axum.
 
+## License
+
+Personal use only — you may compile and run it on your own devices, but commercial use and redistribution are not allowed. See [LICENSE](LICENSE).
+
 ## 中文简介
 
 轻量的 Windows / macOS 局域网剪贴板共享工具。复制文件、截图或文字后，在右下角提示框点击“预览”或“拷贝”即可生成局域网链接，接收方用浏览器即可查看图片、播放视频、浏览文件夹或导出长图。所有内容仅在内网传输，不经过云端。
