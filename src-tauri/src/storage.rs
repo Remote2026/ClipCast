@@ -31,7 +31,6 @@ fn default_state() -> StoredState {
 }
 
 pub fn load_state(app: &tauri::AppHandle) -> StoredState {
-    migrate_legacy_state(app);
     let Some(dir) = app_data_dir(app).ok() else {
         return default_state();
     };
@@ -100,29 +99,6 @@ fn is_legacy_default_signature(value: &str) -> bool {
         value.trim(),
         "文件与灵感，马上抵达。" | "Files and ideas, delivered instantly."
     )
-}
-
-fn migrate_legacy_state(app: &tauri::AppHandle) {
-    let Ok(dir) = app_data_dir(app) else {
-        return;
-    };
-    let target = dir.join("state.json");
-    if target.exists() {
-        return;
-    }
-    let Some(parent) = dir.parent() else {
-        return;
-    };
-    let legacy = parent.join("com.peterwu.lanclip");
-    let legacy_state = legacy.join("state.json");
-    if legacy_state.exists() {
-        let _ = fs::copy(&legacy_state, &target);
-    }
-    let legacy_avatar = legacy.join("avatar.png");
-    let target_avatar = dir.join("avatar.png");
-    if legacy_avatar.exists() && !target_avatar.exists() {
-        let _ = fs::copy(&legacy_avatar, &target_avatar);
-    }
 }
 
 /// Borrowed view of the persisted state so callers can serialize directly

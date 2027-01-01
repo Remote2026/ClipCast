@@ -39,10 +39,10 @@ test.describe("ClipCast visual and interaction acceptance", () => {
     await headerLanguage.selectOption("en");
 
     await page.getByRole("button", { name: "Appearance", exact: true }).click();
-    await page.getByLabel("Nickname").fill("Peter Wu");
+    await page.getByLabel("Nickname").fill("Test User");
     await page.getByLabel("Signature").fill("Every idea arrives faster.");
     await page.getByRole("button", { name: "Sunset" }).click();
-    await expect(page.getByRole("complementary", { name: "Live preview" }).getByText("Peter Wu")).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Live preview" }).getByText("Test User")).toBeVisible();
     await expect(
       page.getByRole("complementary", { name: "Live preview" }).getByText("Every idea arrives faster."),
     ).toBeVisible();

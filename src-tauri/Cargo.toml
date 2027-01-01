@@ -2,7 +2,7 @@
 name = "clipcast"
 version = "0.1.0"
 description = "A lightweight LAN clipboard sharing app"
-authors = ["Peter Wu"]
+authors = ["ClipCast Developers"]
 edition = "2021"
 
 [lib]
