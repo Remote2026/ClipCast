@@ -17,7 +17,6 @@ use crate::models::{PendingItem, PendingShare};
 use crate::security::random_token;
 use crate::storage::image_mime;
 
-const TEXT_DOUBLE_COPY_WINDOW: Duration = Duration::from_millis(600);
 const SAME_SNAPSHOT_DEDUP_WINDOW: Duration = Duration::from_millis(400);
 const CLIPBOARD_READ_ATTEMPTS: usize = 3;
 const CLIPBOARD_READ_RETRY_DELAY: Duration = Duration::from_millis(40);
@@ -174,7 +173,6 @@ struct ClipcastClipboardHandler {
     own_writes: Arc<StdMutex<Vec<(String, Instant)>>>,
     last_snapshot: Option<Snapshot>,
     last_snapshot_at: Option<Instant>,
-    last_text_event: Option<(u64, Instant)>,
 }
 
 impl ClipcastClipboardHandler {
@@ -195,7 +193,6 @@ impl ClipcastClipboardHandler {
             own_writes,
             last_snapshot: None,
             last_snapshot_at: None,
-            last_text_event: None,
         })
     }
 
@@ -479,12 +476,11 @@ impl ClipcastClipboardHandler {
         });
     }
 
-    fn handle_text(&mut self, snapshot: Snapshot, now: Instant) {
+    fn handle_text(&mut self, snapshot: Snapshot) {
         let Some(text) = snapshot.text else {
             return;
         };
         if text.len() > MAX_TEXT_BYTES {
-            self.last_text_event = None;
             logging::warn(
                 "clipboard",
                 format!(
@@ -495,31 +491,9 @@ impl ClipcastClipboardHandler {
             return;
         }
         if self.is_own_write(&text) {
-            self.last_text_event = None;
             logging::info("clipboard", "ignored reason=own-write");
             return;
         }
-        let is_second = self
-            .last_text_event
-            .as_ref()
-            .map(|(fingerprint, at)| {
-                *fingerprint == snapshot.fingerprint
-                    && now.duration_since(*at) <= TEXT_DOUBLE_COPY_WINDOW
-            })
-            .unwrap_or(false);
-        self.last_text_event = Some((snapshot.fingerprint, now));
-        if !is_second {
-            logging::info(
-                "clipboard",
-                format!(
-                    "text_first_copy bytes={} window_ms={}",
-                    text.len(),
-                    TEXT_DOUBLE_COPY_WINDOW.as_millis()
-                ),
-            );
-            return;
-        }
-        self.last_text_event = None;
         let item = PendingItem {
             name: if looks_like_code(&text) {
                 "shared-snippet.txt".to_string()
@@ -548,7 +522,7 @@ impl ClipcastClipboardHandler {
         );
         self.emit(ClipboardEvent {
             kind: "text".to_string(),
-            reason: "double-copy".to_string(),
+            reason: "text-copy".to_string(),
         });
     }
 }
@@ -564,14 +538,12 @@ impl ClipboardHandler for ClipcastClipboardHandler {
         if snapshot.kind == ClipboardKind::Ignored {
             return;
         }
-        if snapshot.kind != ClipboardKind::Text
-            && is_recent_same_snapshot(
-                self.last_snapshot.as_ref(),
-                self.last_snapshot_at,
-                &snapshot,
-                now,
-            )
-        {
+        if is_recent_same_snapshot(
+            self.last_snapshot.as_ref(),
+            self.last_snapshot_at,
+            &snapshot,
+            now,
+        ) {
             logging::info(
                 "clipboard",
                 format!(
@@ -594,7 +566,7 @@ impl ClipboardHandler for ClipcastClipboardHandler {
         match snapshot.kind {
             ClipboardKind::Files => self.handle_files(snapshot),
             ClipboardKind::Image => self.handle_image(),
-            ClipboardKind::Text => self.handle_text(snapshot, now),
+            ClipboardKind::Text => self.handle_text(snapshot),
             ClipboardKind::Ignored => {}
         }
     }

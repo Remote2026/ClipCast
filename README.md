@@ -9,7 +9,7 @@ ClipCast is a lightweight Windows / macOS desktop utility for sharing clipboard 
 
 ## Features
 
-- **Copy → Prompt → Link**: files, folders, screenshots, or text (copy twice within 600 ms). Nothing is shared until you click Preview or Copy in the prompt.
+- **Copy → Prompt → Link**: files, folders, screenshots, or text. Nothing is shared until you click Preview or Copy in the prompt.
 - **Receiver in browser**: image gallery and lightbox, inline video/audio, PDF preview, folder browsing, ZIP download, and text pages with local long-image export.
 - **Personalization**: topbar themes, nickname, signature, avatar; 12 interface languages with RTL support for Arabic.
 - **Desktop integration**: tray app, start with system, pause/resume listening, link expiry and revocation.
